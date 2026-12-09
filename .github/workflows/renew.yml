@@ -56,10 +56,13 @@ jobs:
 
       - name: Start proxy (optional)
         if: env.NODE_LINK != ''
+        continue-on-error: true
         run: |
-          bash -c "$(curl -fsSL https://main.ssss.nyc.mn/setup_proxy.sh)"
+          bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
+          echo "IS_PROXY=${IS_PROXY:-}"
 
       - name: Run renew
+        timeout-minutes: 20
         run: |
           xvfb-run -a --server-args="-screen 0 1280x800x24" python renew.py
 

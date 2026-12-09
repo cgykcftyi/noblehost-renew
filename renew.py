@@ -2,6 +2,7 @@ import json
 import os
 import random
 import re
+import socket
 import sys
 import time
 import traceback
@@ -127,6 +128,18 @@ def tg_send(text):
         log(f"TG failed: {e}")
 
 
+def proxy_alive(server):
+    try:
+        hostport = server.split("://", 1)[-1]
+        host, _, port = hostport.rpartition(":")
+        host = host.strip("[]") or "127.0.0.1"
+        with socket.create_connection((host, int(port)), timeout=3):
+            return True
+    except Exception as e:
+        log(f"proxy probe failed ({server}): {e}")
+        return False
+
+
 def launch(pw):
     profile = os.environ.get("PROFILE_DIR", ".chrome-profile")
     args = [
@@ -144,9 +157,11 @@ def launch(pw):
         viewport=None,
         args=args,
     )
-    if IS_PROXY and PROXY_SERVER:
+    if IS_PROXY and PROXY_SERVER and proxy_alive(PROXY_SERVER):
         kwargs["proxy"] = {"server": PROXY_SERVER}
         log(f"proxy: {PROXY_SERVER}")
+    elif IS_PROXY and PROXY_SERVER:
+        log(f"proxy {PROXY_SERVER} unreachable, fallback to direct")
     try:
         return pw.chromium.launch_persistent_context(channel="chrome", **kwargs)
     except Exception as e:
