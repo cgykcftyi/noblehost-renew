@@ -1,0 +1,7 @@
+state.json
+.chrome-profile/
+__pycache__/
+*.pyc
+as/
+screenshots/
+*.png

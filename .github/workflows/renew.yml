@@ -1,0 +1,85 @@
+name: noblehost-renew
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only log in and inspect, do not renew"
+        type: boolean
+        default: false
+
+concurrency:
+  group: noblehost-renew
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  renew:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      NODE_LINK: ${{ secrets.NODE_LINK }}
+      EMAIL: ${{ secrets.EMAIL }}
+      PASSWORD: ${{ secrets.PASSWORD }}
+      COOKIE: ${{ secrets.COOKIE }}
+      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+      GH_TOKEN: ${{ secrets.GH_PAT }}
+      RENEW_THRESHOLD_H: "24"
+      SHIELD_TIMEOUT: "240"
+      DEBUG: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+      DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Chrome and xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y wget xvfb fonts-liberation
+          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
+          sudo apt-get install -y ./google-chrome-stable_current_amd64.deb
+          google-chrome --version
+
+      - name: Install Python deps
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python -m patchright install chromium || true
+
+      - name: Start proxy (optional)
+        if: env.NODE_LINK != ''
+        run: |
+          bash -c "$(curl -fsSL https://main.ssss.nyc.mn/setup_proxy.sh)"
+
+      - name: Run renew
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x800x24" python renew.py
+
+      - name: Save login state back to secrets
+        if: always()
+        continue-on-error: true
+        run: |
+          if [ -f state.json ] && [ -n "$GH_TOKEN" ]; then
+            gh secret set COOKIE < state.json
+            echo "COOKIE updated"
+          else
+            echo "state.json missing or GH_TOKEN not set, skip"
+          fi
+
+      - name: Upload screenshots
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: noblehost-screenshots
+          path: screenshots/
+          if-no-files-found: ignore
+          retention-days: 7
