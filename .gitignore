@@ -1,4 +1,6 @@
 state.json
+.Secrets
+.Secrets.lnk
 .chrome-profile/
 __pycache__/
 *.pyc
