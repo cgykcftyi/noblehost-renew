@@ -1,2 +1,2 @@
-patchright>=1.49.0
+seleniumbase>=4.30.0
 requests>=2.31.0

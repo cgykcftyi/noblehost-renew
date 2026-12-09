@@ -1,12 +1,12 @@
-name: noblehost-renew
+name: NobleHost Auto Renew
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+  - cron: '30 22 * * *'  # 每天 UTC 22:30 (北京时间 6:30)，按到期时间自行修改
   workflow_dispatch:
     inputs:
       dry_run:
-        description: "Only log in and inspect, do not renew"
+        description: '只检查不续期'
         type: boolean
         default: false
 
@@ -15,74 +15,99 @@ concurrency:
   cancel-in-progress: false
 
 permissions:
-  contents: read
+  contents: write
+  actions: write
 
 jobs:
-  renew:
+  Renew-NobleHost:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    env:
-      NODE_LINK: ${{ secrets.NODE_LINK }}
-      EMAIL: ${{ secrets.EMAIL }}
-      PASSWORD: ${{ secrets.PASSWORD }}
-      COOKIE: ${{ secrets.COOKIE }}
-      TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
-      TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
-      GH_TOKEN: ${{ secrets.GH_PAT }}
-      RENEW_THRESHOLD_H: "24"
-      SHIELD_TIMEOUT: "240"
-      DEBUG: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
-      DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+
     steps:
-      - uses: actions/checkout@v4
+    - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
+    - name: ⚙ 设置 Python
+      uses: actions/setup-python@v6
+      with:
+        python-version: '3.12'
 
-      - name: Install Chrome and xvfb
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y wget xvfb fonts-liberation
-          wget -q https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb
-          sudo apt-get install -y ./google-chrome-stable_current_amd64.deb
-          google-chrome --version
+    - name: 🛠️ 安装系统依赖和python依赖
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y xvfb x11-utils xdotool scrot fonts-noto-cjk
+        pip install -r requirements.txt
+        seleniumbase install chromedriver
 
-      - name: Install Python deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-          python -m patchright install chromium || true
+    - name: ⚙ 设置代理 (sing-box)
+      continue-on-error: true
+      env:
+        NODE_LINK: ${{ secrets.NODE_LINK }}
+      run: |
+        bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
 
-      - name: Start proxy (optional)
-        if: env.NODE_LINK != ''
-        continue-on-error: true
-        run: |
-          bash <(wget -qO- https://main.ssss.nyc.mn/setup_proxy.sh)
-          echo "IS_PROXY=${IS_PROXY:-}"
+    - name: 🚀 运行续期脚本
+      env:
+        EMAIL: ${{ secrets.EMAIL }}
+        PASSWORD: ${{ secrets.PASSWORD }}
+        COOKIE: ${{ secrets.COOKIE }}
+        TG_BOT_TOKEN: ${{ secrets.TG_BOT_TOKEN }}
+        TG_CHAT_ID: ${{ secrets.TG_CHAT_ID }}
+        RENEW_THRESHOLD_H: ${{ vars.RENEW_THRESHOLD_H || '24' }}
+        SHIELD_TIMEOUT: '240'
+        DRY_RUN: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+        DEBUG: ${{ github.event.inputs.dry_run == 'true' && '1' || '' }}
+      run: |
+        xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" \
+          python3 app.py
 
-      - name: Run renew
-        timeout-minutes: 20
-        run: |
-          xvfb-run -a --server-args="-screen 0 1280x800x24" python renew.py
+    - name: 📸 上传调试截图
+      if: always()
+      continue-on-error: true
+      uses: actions/upload-artifact@v4
+      with:
+        name: noblehost-screenshots
+        path: screenshots/
+        if-no-files-found: ignore
+        retention-days: 7
 
-      - name: Save login state back to secrets
-        if: always()
-        continue-on-error: true
-        run: |
-          if [ -f state.json ] && [ -n "$GH_TOKEN" ]; then
-            gh secret set COOKIE < state.json
-            echo "COOKIE updated"
-          else
-            echo "state.json missing or GH_TOKEN not set, skip"
+    - name: 🔑 回写登录态到 COOKIE
+      if: always()
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ secrets.GH_PAT }}
+      run: |
+        if [ -f state.json ] && [ -n "$GH_TOKEN" ]; then
+          gh secret set COOKIE -R "${{ github.repository }}" < state.json
+        else
+          echo "state.json missing or GH_TOKEN not set, skip"
+        fi
+
+    - name: 🕒 更新运行时间
+      if: always()
+      run: |
+        git config user.name "github-actions[bot]"
+        git config user.email "github-actions[bot]@users.noreply.github.com"
+        echo "$(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')" > time.txt
+        git add time.txt
+        if git diff --cached --quiet; then
+          echo "No need to commit"
+        else
+          git commit -m "⏱️ Auto Update by Github Actions $(TZ=Asia/Shanghai date +'%Y-%m-%d %H:%M:%S')"
+          git pull --rebase origin main || true
+          git push origin main || true
+        fi
+
+    - name: 🧹 清理旧的工作流运行记录
+      if: always()
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        runs=$(gh run list --workflow="${{ github.workflow }}" --limit=100 --json databaseId --jq '.[].databaseId')
+        count=0
+        for run_id in $runs; do
+          count=$((count + 1))
+          if [ $count -gt 1 ]; then
+            echo "删除运行记录: $run_id"
+            gh run delete $run_id || true
           fi
-
-      - name: Upload screenshots
-        if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: noblehost-screenshots
-          path: screenshots/
-          if-no-files-found: ignore
-          retention-days: 7
+        done
